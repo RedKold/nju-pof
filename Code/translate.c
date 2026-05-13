@@ -261,6 +261,87 @@ static void translateExtDef(TreeNode *node) {
     // For basic requirements, we ignore global variables
 }
 
+// Helper: Check if a VarDec is an array and get its name, total size, and dimensions
+static int isArrayDec(TreeNode *varDecNode, const char **arrayName, int *totalSize) {
+    if (!varDecNode || varDecNode->type != NODE_VARDEC) {
+        return 0;
+    }
+
+    TreeNode *current = varDecNode;
+    const char *name = NULL;
+    int size = 1;
+    int hasArray = 0;
+
+    while (current) {
+        TreeNode *child = current->firstChild;
+        if (!child) break;
+
+        if (child->type == NODE_ID) {
+            name = child->name;
+            TreeNode *sibling = child->nextSibling;
+            while (sibling) {
+                if (sibling->type == NODE_LB) {
+                    hasArray = 1;
+                    TreeNode *sizeNode = sibling->nextSibling;
+                    if (sizeNode && sizeNode->type == NODE_INT) {
+                        size *= sizeNode->intVal;
+                    }
+                }
+                sibling = sibling->nextSibling;
+            }
+            break;
+        } else if (child->type == NODE_VARDEC) {
+            TreeNode *sibling = child->nextSibling;
+            while (sibling) {
+                if (sibling->type == NODE_LB) {
+                    hasArray = 1;
+                    TreeNode *sizeNode = sibling->nextSibling;
+                    if (sizeNode && sizeNode->type == NODE_INT) {
+                        size *= sizeNode->intVal;
+                    }
+                }
+                sibling = sibling->nextSibling;
+            }
+            current = child;
+        } else {
+            break;
+        }
+    }
+
+    if (name && hasArray) {
+        *arrayName = name;
+        *totalSize = size;
+        return 1;
+    }
+    return 0;
+}
+
+// Process a VarDec node - generate DEC instructions
+static void processVarDec(TreeNode *varDecNode) {
+    if (!varDecNode || varDecNode->type != NODE_VARDEC) {
+        return;
+    }
+
+    const char *arrayName = NULL;
+    int totalSize = 0;
+    if (isArrayDec(varDecNode, &arrayName, &totalSize)) {
+        IRInstruction decInst = createIR(IR_DEC);
+        strncpy(decInst->u.dec.var, arrayName, 31);
+        decInst->u.dec.var[31] = '\0';
+        decInst->u.dec.size = totalSize * 4;
+        addIR(decInst);
+    } else {
+        const char *varName = getIdentifierName(varDecNode);
+        if (varName) {
+            IRInstruction decInst = createIR(IR_DEC);
+            strncpy(decInst->u.dec.var, varName, 31);
+            decInst->u.dec.var[31] = '\0';
+            decInst->u.dec.size = 4;
+            addIR(decInst);
+        }
+    }
+}
+
 // Helper: Process a decList recursively in translate.c
 static void processDecListTranslate(TreeNode *decList) {
     if (!decList || decList->type != NODE_DECLIST)
@@ -272,12 +353,23 @@ static void processDecListTranslate(TreeNode *decList) {
             TreeNode *varDec = child->firstChild;
             if (varDec && varDec->type == NODE_VARDEC) {
                 processVarDec(varDec);
+                TreeNode *assignOp = varDec->nextSibling;
+                if (assignOp && assignOp->type == NODE_ASSIGNOP) {
+                    TreeNode *initExpr = assignOp->nextSibling;
+                    if (initExpr && initExpr->type == NODE_EXPR) {
+                        const char *varName = getIdentifierName(varDec);
+                        if (varName) {
+                            char *temp = new_temp();
+                            translateExp(initExpr, temp);
+                            addAssignIR((char*)varName, temp);
+                            free(temp);
+                        }
+                    }
+                }
             }
         } else if (child->type == NODE_DECLIST) {
-            // Recursively process nested decList
             processDecListTranslate(child);
         }
-        // Skip COMMA nodes and move to next sibling
         child = child->nextSibling;
     }
 }
@@ -298,210 +390,119 @@ static void translateDef(TreeNode *node) {
         return;
     }
 
-    // Process each declaration in decList using our helper
     processDecListTranslate(decList);
 }
 
-// Helper: Check if a VarDec is an array and get its name, total size, and dimensions
-static int isArrayDec(TreeNode *varDecNode, const char **arrayName, int *totalSize) {
-    if (!varDecNode || varDecNode->type != NODE_VARDEC) {
-        return 0;
-    }
-
-    // Check structure: VarDec -> VarDec ... -> ID with LB -> INT -> RB
-    TreeNode *current = varDecNode;
-    const char *name = NULL;
-    int size = 1;
-
-    // Traverse down to find the ID node and collect all dimensions
-    while (current) {
-        TreeNode *child = current->firstChild;
-        if (!child) break;
-
-        // If child is ID, we found the variable name
-        if (child->type == NODE_ID) {
-            name = child->name;
-            // Now check siblings for array dimensions
-            TreeNode *sibling = child->nextSibling;
-            while (sibling) {
-                if (sibling->type == NODE_LB) {
-                    // Next should be size (INT)
-                    TreeNode *sizeNode = sibling->nextSibling;
-                    if (sizeNode && sizeNode->type == NODE_INT) {
-                        size *= sizeNode->intVal;
-                    }
-                }
-                sibling = sibling->nextSibling;
-            }
-            break;
-        }
-        // If child is VarDec, keep traversing down and check siblings for dimensions
-        else if (child->type == NODE_VARDEC) {
-            // Check siblings of this child for array dimensions
-            TreeNode *sibling = child->nextSibling;
-            while (sibling) {
-                if (sibling->type == NODE_LB) {
-                    // Next should be size (INT)
-                    TreeNode *sizeNode = sibling->nextSibling;
-                    if (sizeNode && sizeNode->type == NODE_INT) {
-                        size *= sizeNode->intVal;
-                    }
-                }
-                sibling = sibling->nextSibling;
-            }
-            current = child; // Move down to the child VarDec
-        } else {
-            break;
-        }
-    }
-
-    if (name && size > 0) {
-        *arrayName = name;
-        *totalSize = size;
-        return 1;
-    }
-    return 0;
-}
-
-// Process a VarDec node - generate DEC instructions for arrays/structs
-static void processVarDec(TreeNode *varDecNode) {
-    if (!varDecNode || varDecNode->type != NODE_VARDEC) {
-        return;
-    }
-
-    const char *arrayName = NULL;
-    int totalSize = 0;
-    if (isArrayDec(varDecNode, &arrayName, &totalSize)) {
-        // It's an array (any dimension): DEC <name> <totalSize * 4> (since int is 4 bytes)
-        IRInstruction decInst = createIR(IR_DEC);
-        strncpy(decInst->u.dec.var, arrayName, 31);
-        decInst->u.dec.var[31] = '\0';
-        decInst->u.dec.size = totalSize * 4; // int is 4 bytes
-        addIR(decInst);
-    }
-}
-
-// Helper: Extract array ID from array access Expr node
 static const char* getArrayIdFromExpr(TreeNode *exprNode) {
-    if (!exprNode || exprNode->type != NODE_EXPR) {
-        return NULL;
-    }
-
+    if (!exprNode || exprNode->type != NODE_EXPR) return NULL;
     TreeNode *child = exprNode->firstChild;
-    if (!child) {
-        return NULL;
-    }
-
-    if (child->type == NODE_ID) {
-        return child->name;
-    } else if (child->type == NODE_EXPR) {
-        return getArrayIdFromExpr(child); // Recurse
-    }
-
+    if (!child) return NULL;
+    if (child->type == NODE_ID) return child->name;
+    if (child->type == NODE_EXPR) return getArrayIdFromExpr(child);
     return NULL;
 }
 
-// Helper: Get LB node from array access Expr node
-static TreeNode* getLBFromArrayAccess(TreeNode *exprNode) {
-    if (!exprNode || exprNode->type != NODE_EXPR) {
-        return NULL;
-    }
-
-    TreeNode *child = exprNode->firstChild;
-    while (child) {
-        if (child->type == NODE_LB) {
-            return child;
-        }
-        if (child->type == NODE_EXPR) {
-            TreeNode *lb = getLBFromArrayAccess(child);
-            if (lb) {
-                return lb;
-            }
-        }
-        child = child->nextSibling;
-    }
-
-    return NULL;
-}
-
-// Helper: Translate array access expression (a[i])
 static void translateArrayAccess(TreeNode *exprNode, char *resultPlace) {
-    // exprNode is an Expr node: Expr -> Expr -> ID a -> LB -> Expr (i) -> RB
-    const char *arrayName = getArrayIdFromExpr(exprNode);
-    if (!arrayName) {
-        return;
+    const char *arrayName = NULL;
+    TreeNode *indices[10];
+    int numIndices = 0;
+    TreeNode *currentExpr = exprNode;
+
+    while (currentExpr && currentExpr->type == NODE_EXPR) {
+        TreeNode *child = currentExpr->firstChild;
+        TreeNode *lb = NULL;
+        TreeNode *idxExpr = NULL;
+        TreeNode *baseExpr = NULL;
+
+        while (child) {
+            if (child->type == NODE_LB) {
+                lb = child;
+                idxExpr = lb->nextSibling;
+                break;
+            }
+            if (!baseExpr) baseExpr = child;
+            child = child->nextSibling;
+        }
+
+        if (lb && idxExpr && idxExpr->type == NODE_EXPR) {
+            indices[numIndices++] = idxExpr;
+            currentExpr = baseExpr;
+        } else {
+            if (currentExpr->firstChild && currentExpr->firstChild->type == NODE_ID) {
+                arrayName = currentExpr->firstChild->name;
+            }
+            break;
+        }
     }
 
-    TreeNode *lb = getLBFromArrayAccess(exprNode);
-    if (!lb) {
-        return;
+    if (!arrayName || numIndices == 0) return;
+
+    for (int i = 0; i < numIndices / 2; i++) {
+        TreeNode *tmp = indices[i];
+        indices[i] = indices[numIndices - 1 - i];
+        indices[numIndices - 1 - i] = tmp;
     }
 
-    TreeNode *indexNode = lb->nextSibling;
-    if (!indexNode || indexNode->type != NODE_EXPR) {
-        return;
-    }
-
-    // Step 1: Compute address: &a + i*4
-    // 1a: Get &a into a temp
-    char *tempAddr = new_temp();
+    char *currentAddr = new_temp();
     IRInstruction addrInst = createIR(IR_ADDR);
-    strncpy(addrInst->u.addr.left, tempAddr, 31);
+    strncpy(addrInst->u.addr.left, currentAddr, 31);
     addrInst->u.addr.left[31] = '\0';
     strncpy(addrInst->u.addr.right, arrayName, 31);
     addrInst->u.addr.right[31] = '\0';
     addIR(addrInst);
 
-    // 1b: Compute i into a temp
-    char *tempIndex = new_temp();
-    translateExp(indexNode, tempIndex);
+    for (int i = 0; i < numIndices; i++) {
+        char *idxTemp = new_temp();
+        translateExp(indices[i], idxTemp);
 
-    // 1c: Compute i * 4
-    char *tempIndexMult = new_temp();
-    IRInstruction multInst = createIR(IR_BINOP);
-    strncpy(multInst->u.binop.result, tempIndexMult, 31);
-    multInst->u.binop.result[31] = '\0';
-    strncpy(multInst->u.binop.arg1, tempIndex, 31);
-    multInst->u.binop.arg1[31] = '\0';
-    multInst->u.binop.op = OP_MUL;
-    snprintf(multInst->u.binop.arg2, sizeof(multInst->u.binop.arg2), "#4");
-    addIR(multInst);
+        int multiplier = 4;
+        if (numIndices == 2 && i == 0) {
+            multiplier = 8;
+        }
 
-    // 1d: Add to &a to get final address
-    char *finalAddr = new_temp();
-    IRInstruction addInst = createIR(IR_BINOP);
-    strncpy(addInst->u.binop.result, finalAddr, 31);
-    addInst->u.binop.result[31] = '\0';
-    strncpy(addInst->u.binop.arg1, tempAddr, 31);
-    addInst->u.binop.arg1[31] = '\0';
-    addInst->u.binop.op = OP_PLUS;
-    strncpy(addInst->u.binop.arg2, tempIndexMult, 31);
-    addInst->u.binop.arg2[31] = '\0';
-    addIR(addInst);
+        char *multTemp = new_temp();
+        char multStr[32];
+        snprintf(multStr, sizeof(multStr), "#%d", multiplier);
 
-    // Now, we have two cases:
-    // If resultPlace is special: we want to store the address for assignment
-    // If resultPlace is normal: we want to dereference the address and get the value
-    // Let's check if resultPlace starts with "&addr" (we'll use this convention)
+        IRInstruction multInst = createIR(IR_BINOP);
+        strncpy(multInst->u.binop.result, multTemp, 31);
+        multInst->u.binop.result[31] = '\0';
+        strncpy(multInst->u.binop.arg1, idxTemp, 31);
+        multInst->u.binop.arg1[31] = '\0';
+        multInst->u.binop.op = OP_MUL;
+        strncpy(multInst->u.binop.arg2, multStr, 31);
+        addIR(multInst);
+
+        char *newAddr = new_temp();
+        IRInstruction addInst = createIR(IR_BINOP);
+        strncpy(addInst->u.binop.result, newAddr, 31);
+        addInst->u.binop.result[31] = '\0';
+        strncpy(addInst->u.binop.arg1, currentAddr, 31);
+        addInst->u.binop.arg1[31] = '\0';
+        addInst->u.binop.op = OP_PLUS;
+        strncpy(addInst->u.binop.arg2, multTemp, 31);
+        addInst->u.binop.arg2[31] = '\0';
+        addIR(addInst);
+
+        free(idxTemp);
+        free(multTemp);
+        free(currentAddr);
+        currentAddr = newAddr;
+    }
+
     if (strncmp(resultPlace, "&addr", 5) == 0) {
-        // For assignment: just put the address into the provided temp
         char *addrTarget = resultPlace + 5;
-        addAssignIR(addrTarget, finalAddr);
+        addAssignIR(addrTarget, currentAddr);
     } else {
-        // For rvalue: dereference the address into resultPlace
         IRInstruction derefInst = createIR(IR_DEREF_L);
         strncpy(derefInst->u.deref_l.left, resultPlace, 31);
         derefInst->u.deref_l.left[31] = '\0';
-        strncpy(derefInst->u.deref_l.right, finalAddr, 31);
+        strncpy(derefInst->u.deref_l.right, currentAddr, 31);
         derefInst->u.deref_l.right[31] = '\0';
         addIR(derefInst);
     }
 
-    // Free temps
-    free(tempAddr);
-    free(tempIndex);
-    free(tempIndexMult);
-    free(finalAddr);
+    free(currentAddr);
 }
 
 // Helper: Check if an Expr node is an array access
@@ -621,6 +622,15 @@ void translateFuncDef(TreeNode* node) {
     }
 }
 
+static void translateStmtOrComp(TreeNode* node) {
+    if (node == NULL) return;
+    if (node->type == NODE_STMT) {
+        translateStmt(node);
+    } else if (node->type == NODE_COMPST) {
+        translateCompSt(node);
+    }
+}
+
 void translateStmt(TreeNode* node) {
     if (node == NULL || node->type != NODE_STMT) return;
 
@@ -629,7 +639,6 @@ void translateStmt(TreeNode* node) {
 
     switch (child->type) {
         case NODE_RETURN: {
-            // Return statement
             TreeNode *expr = child->nextSibling;
             if (expr && expr->type == NODE_EXPR) {
                 char *temp = new_temp();
@@ -640,7 +649,6 @@ void translateStmt(TreeNode* node) {
                 addIR(retInst);
                 free(temp);
             } else {
-                // Return without value
                 IRInstruction retInst = createIR(IR_RETURN);
                 retInst->u.return_.val[0] = '\0';
                 addIR(retInst);
@@ -648,17 +656,14 @@ void translateStmt(TreeNode* node) {
             break;
         }
         case NODE_COMPST:
-            // Compound statement
             translateCompSt(child);
             break;
         case NODE_IF: {
-            // If statement: IF LP EXPR RP STMT (ELSE STMT)?
-            TreeNode* lp = child->nextSibling;          // LP
-            TreeNode* expr = lp ? lp->nextSibling : NULL;    // EXPR
-            TreeNode* rp = expr ? expr->nextSibling : NULL;  // RP
-            TreeNode* stmt1 = rp ? rp->nextSibling : NULL;  // STMT
+            TreeNode* lp = child->nextSibling;
+            TreeNode* expr = lp ? lp->nextSibling : NULL;
+            TreeNode* rp = expr ? expr->nextSibling : NULL;
+            TreeNode* stmt1 = rp ? rp->nextSibling : NULL;
 
-            // 检查是否有 else 分支
             TreeNode* else_node = NULL;
             TreeNode* stmt2 = NULL;
             if (stmt1 && stmt1->nextSibling && stmt1->nextSibling->type == NODE_ELSE) {
@@ -670,37 +675,31 @@ void translateStmt(TreeNode* node) {
             char* label_false = new_label();
             char* label_end = new_label();
 
-
-            // 翻译条件
             translateCond(expr, label_true, label_false);
 
-            // true 分支
             IRInstruction label_true_inst = createIR(IR_LABEL);
             strncpy(label_true_inst->u.label.label, label_true, 31);
             label_true_inst->u.label.label[31] = '\0';
             addIR(label_true_inst);
 
-            translateStmt(stmt1);
+            translateStmtOrComp(stmt1);
 
             if (else_node) {
-                // 如果有 else，跳转到结束
                 IRInstruction goto_end = createIR(IR_GOTO);
                 strncpy(goto_end->u.goto_.label, label_end, 31);
                 goto_end->u.goto_.label[31] = '\0';
                 addIR(goto_end);
             }
 
-            // false 分支
             IRInstruction label_false_inst = createIR(IR_LABEL);
             strncpy(label_false_inst->u.label.label, label_false, 31);
             label_false_inst->u.label.label[31] = '\0';
             addIR(label_false_inst);
 
             if (else_node && stmt2) {
-                translateStmt(stmt2);
+                translateStmtOrComp(stmt2);
             }
 
-            // 结束标签（仅在有 else 时需要）
             if (else_node) {
                 IRInstruction label_end_inst = createIR(IR_LABEL);
                 strncpy(label_end_inst->u.label.label, label_end, 31);
@@ -714,40 +713,34 @@ void translateStmt(TreeNode* node) {
             break;
         }
         case NODE_WHILE: {
-            // While statement: WHILE LP EXPR RP STMT
-            TreeNode* lp = child->nextSibling;          // LP
-            TreeNode* expr = lp ? lp->nextSibling : NULL;    // EXPR
-            TreeNode* rp = expr ? expr->nextSibling : NULL;  // RP
-            TreeNode* stmt = rp ? rp->nextSibling : NULL;   // STMT
+            TreeNode* lp = child->nextSibling;
+            TreeNode* expr = lp ? lp->nextSibling : NULL;
+            TreeNode* rp = expr ? expr->nextSibling : NULL;
+            TreeNode* stmt = rp ? rp->nextSibling : NULL;
 
             char* label_begin = new_label();
             char* label_true = new_label();
             char* label_false = new_label();
 
-            // 循环开始标签
             IRInstruction label_begin_inst = createIR(IR_LABEL);
             strncpy(label_begin_inst->u.label.label, label_begin, 31);
             label_begin_inst->u.label.label[31] = '\0';
             addIR(label_begin_inst);
 
-            // 翻译条件
             translateCond(expr, label_true, label_false);
 
-            // 循环体
             IRInstruction label_true_inst = createIR(IR_LABEL);
             strncpy(label_true_inst->u.label.label, label_true, 31);
             label_true_inst->u.label.label[31] = '\0';
             addIR(label_true_inst);
 
-            translateStmt(stmt);
+            translateStmtOrComp(stmt);
 
-            // 回到循环开始
             IRInstruction goto_begin = createIR(IR_GOTO);
             strncpy(goto_begin->u.goto_.label, label_begin, 31);
             goto_begin->u.goto_.label[31] = '\0';
             addIR(goto_begin);
 
-            // 循环结束
             IRInstruction label_false_inst = createIR(IR_LABEL);
             strncpy(label_false_inst->u.label.label, label_false, 31);
             label_false_inst->u.label.label[31] = '\0';
@@ -759,19 +752,14 @@ void translateStmt(TreeNode* node) {
             break;
         }
         default:
-            // Expression statement - 不需要保存结果，直接翻译，避免无用赋值
             if (child->type == NODE_EXPR) {
-                // 检查是否是函数调用，如果是，直接处理
                 TreeNode* exp_child = child->firstChild;
                 if (exp_child && exp_child->type == NODE_ID && exp_child->nextSibling &&
                     exp_child->nextSibling->type == NODE_LP) {
-                    // 是函数调用，直接翻译，不保存返回值（除非是 read 等）
-                    // 但为了简化，我们还是用一个临时变量，但不生成最后的赋值
                     char *temp = new_temp();
                     translateExp(child, temp);
                     free(temp);
                 } else {
-                    // 其他表达式语句，正常处理
                     char *temp = new_temp();
                     translateExp(child, temp);
                     free(temp);

@@ -1,0 +1,21 @@
+FUNCTION main :
+DEC i 4
+t1 := #0
+i := t1
+LABEL label1 :
+t2 := i
+t3 := #5
+IF t2 < t3 GOTO label2
+GOTO label3
+LABEL label2 :
+t5 := i
+ARG t5
+WRITE t5
+t4 := t5
+t8 := i
+t9 := #1
+t7 := t8 + t9
+i := t7
+t6 := t7
+GOTO label1
+LABEL label3 :

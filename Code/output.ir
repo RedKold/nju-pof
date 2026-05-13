@@ -1,7 +1,37 @@
-FUNCTION add:
-PARAM a
-PARAM b
-t3 := a
-t3 := b
-t3 := t3 + t3
-RETURN t3
+FUNCTION main :
+DEC a 16
+t2 := #1
+t4 := &a
+t5 := #1
+t6 := t5 * #8
+t7 := t4 + t6
+t8 := #1
+t9 := t8 * #4
+t10 := t7 + t9
+t3 := t10
+*t3 := t2
+t1 := t2
+t13 := &a
+t14 := #1
+t15 := t14 * #8
+t16 := t13 + t15
+t17 := #0
+t18 := t17 * #4
+t19 := t16 + t18
+t12 := *t19
+ARG t12
+WRITE t12
+t11 := t12
+t22 := &a
+t23 := #1
+t24 := t23 * #8
+t25 := t22 + t24
+t26 := #1
+t27 := t26 * #4
+t28 := t25 + t27
+t21 := *t28
+ARG t21
+WRITE t21
+t20 := t21
+t29 := #0
+RETURN t29
