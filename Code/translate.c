@@ -11,6 +11,39 @@ static IRList_ ir_list;
 
 int has_struct = 0 ;
 
+#define MAX_PARAMS 32
+static char* current_params[MAX_PARAMS];
+static int num_current_params = 0;
+
+#define MAX_ARRAYS 64
+static char* array_names[MAX_ARRAYS];
+static int num_arrays = 0;
+
+static int is_param(const char* name) {
+    for (int i = 0; i < num_current_params; i++) {
+        if (strcmp(current_params[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int is_array(const char* name) {
+    for (int i = 0; i < num_arrays; i++) {
+        if (strcmp(array_names[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void add_array(const char* name) {
+    if (num_arrays < MAX_ARRAYS) {
+        array_names[num_arrays] = (char*)name;
+        num_arrays++;
+    }
+}
+
 // ==================== Forward Declarations ====================
 
 static void translateExtDef(TreeNode *node);
@@ -28,6 +61,8 @@ void initTranslate() {
     ir_list.tail = NULL;
     ir_list.temp_count = 0;
     ir_list.label_count = 0;
+    num_current_params = 0;
+    num_arrays = 0;
 }
 
 void cleanupTranslate() {
@@ -330,6 +365,7 @@ static void processVarDec(TreeNode *varDecNode) {
         decInst->u.dec.var[31] = '\0';
         decInst->u.dec.size = totalSize * 4;
         addIR(decInst);
+        add_array(arrayName);
     } else {
         const char *varName = getIdentifierName(varDecNode);
         if (varName) {
@@ -444,12 +480,18 @@ static void translateArrayAccess(TreeNode *exprNode, char *resultPlace) {
     }
 
     char *currentAddr = new_temp();
-    IRInstruction addrInst = createIR(IR_ADDR);
-    strncpy(addrInst->u.addr.left, currentAddr, 31);
-    addrInst->u.addr.left[31] = '\0';
-    strncpy(addrInst->u.addr.right, arrayName, 31);
-    addrInst->u.addr.right[31] = '\0';
-    addIR(addrInst);
+    if (is_param(arrayName)) {
+        // If it's a function parameter, just assign directly - no & needed
+        addAssignIR(currentAddr, (char*)arrayName);
+    } else {
+        // For local/global arrays, take the address
+        IRInstruction addrInst = createIR(IR_ADDR);
+        strncpy(addrInst->u.addr.left, currentAddr, 31);
+        addrInst->u.addr.left[31] = '\0';
+        strncpy(addrInst->u.addr.right, arrayName, 31);
+        addrInst->u.addr.right[31] = '\0';
+        addIR(addrInst);
+    }
 
     for (int i = 0; i < numIndices; i++) {
         char *idxTemp = new_temp();
@@ -593,6 +635,9 @@ void translateFuncDef(TreeNode* node) {
     funcInst->u.func.func[31] = '\0';
     addIR(funcInst);
 
+    // Reset params list
+    num_current_params = 0;
+
     // 3. Generate IR_PARAM for each parameter
     TreeNode *lp = idNode ? idNode->nextSibling : NULL; // (
     if (lp && lp->type == NODE_LP) {
@@ -608,6 +653,17 @@ void translateFuncDef(TreeNode* node) {
                         strncpy(paramInst->u.param.param, paramName, 31);
                         paramInst->u.param.param[31] = '\0';
                         addIR(paramInst);
+
+                        if (num_current_params < MAX_PARAMS) {
+                            current_params[num_current_params] = (char*)paramName;
+                            num_current_params++;
+                        }
+
+                        const char* arrName = NULL;
+                        int size = 0;
+                        if (isArrayDec(paramVarDec, &arrName, &size)) {
+                            add_array(arrName);
+                        }
                     }
                 }
             }
@@ -620,6 +676,9 @@ void translateFuncDef(TreeNode* node) {
     if (compSt && compSt->type == NODE_COMPST) {
         translateCompSt(compSt);
     }
+
+    // Reset params list after function
+    num_current_params = 0;
 }
 
 static void translateStmtOrComp(TreeNode* node) {
@@ -967,6 +1026,78 @@ void translateExp(TreeNode* node, char* place) {
             free(temp_left);
             free(temp_right);
         }
+        // 关系运算（用作值而非条件）
+        else if (op_node->type == NODE_RELOP) {
+            char* label_true = new_label();
+            char* label_false = new_label();
+            char* label_end = new_label();
+
+            translateCond(node, label_true, label_false);
+
+            IRInstruction label_true_inst = createIR(IR_LABEL);
+            strncpy(label_true_inst->u.label.label, label_true, 31);
+            label_true_inst->u.label.label[31] = '\0';
+            addIR(label_true_inst);
+
+            addAssignIR(place, "#1");
+
+            IRInstruction goto_end = createIR(IR_GOTO);
+            strncpy(goto_end->u.goto_.label, label_end, 31);
+            goto_end->u.goto_.label[31] = '\0';
+            addIR(goto_end);
+
+            IRInstruction label_false_inst = createIR(IR_LABEL);
+            strncpy(label_false_inst->u.label.label, label_false, 31);
+            label_false_inst->u.label.label[31] = '\0';
+            addIR(label_false_inst);
+
+            addAssignIR(place, "#0");
+
+            IRInstruction label_end_inst = createIR(IR_LABEL);
+            strncpy(label_end_inst->u.label.label, label_end, 31);
+            label_end_inst->u.label.label[31] = '\0';
+            addIR(label_end_inst);
+
+            free(label_true);
+            free(label_false);
+            free(label_end);
+        }
+        // 逻辑运算 AND/OR（用作值而非条件）
+        else if (op_node->type == NODE_AND || op_node->type == NODE_OR) {
+            char* label_true = new_label();
+            char* label_false = new_label();
+            char* label_end = new_label();
+
+            translateCond(node, label_true, label_false);
+
+            IRInstruction label_true_inst = createIR(IR_LABEL);
+            strncpy(label_true_inst->u.label.label, label_true, 31);
+            label_true_inst->u.label.label[31] = '\0';
+            addIR(label_true_inst);
+
+            addAssignIR(place, "#1");
+
+            IRInstruction goto_end = createIR(IR_GOTO);
+            strncpy(goto_end->u.goto_.label, label_end, 31);
+            goto_end->u.goto_.label[31] = '\0';
+            addIR(goto_end);
+
+            IRInstruction label_false_inst = createIR(IR_LABEL);
+            strncpy(label_false_inst->u.label.label, label_false, 31);
+            label_false_inst->u.label.label[31] = '\0';
+            addIR(label_false_inst);
+
+            addAssignIR(place, "#0");
+
+            IRInstruction label_end_inst = createIR(IR_LABEL);
+            strncpy(label_end_inst->u.label.label, label_end, 31);
+            label_end_inst->u.label.label[31] = '\0';
+            addIR(label_end_inst);
+
+            free(label_true);
+            free(label_false);
+            free(label_end);
+        }
     }
 }
 
@@ -1010,6 +1141,16 @@ void translateCond(TreeNode* node, char* label_true, char* label_false) {
             free(temp);
             return;
         }
+
+        // Handle logical NOT: Exp(NOT, innerExp)
+        if (left->type == NODE_NOT) {
+            TreeNode* innerExpr = left->nextSibling;
+            if (innerExpr) {
+                translateCond(innerExpr, label_false, label_true);
+            }
+            return;
+        }
+
         TreeNode* right = op_node->nextSibling;
         if (!right) return;
 
@@ -1106,13 +1247,10 @@ void translateCond(TreeNode* node, char* label_true, char* label_false) {
     }
 }
 
-void translateArgs(TreeNode* node, char** arg_list, int* arg_count) {
+static void doTranslateArgs(TreeNode* node, char** arg_list, int* arg_count) {
     if (node == NULL || arg_list == NULL || arg_count == NULL) {
-        *arg_count = 0;
         return;
     }
-
-    *arg_count = 0;
 
     // 遍历参数列表
     TreeNode* arg = node->firstChild;
@@ -1123,27 +1261,30 @@ void translateArgs(TreeNode* node, char** arg_list, int* arg_count) {
             // Check if this is a single ID (could be array name)
             TreeNode* child = arg->firstChild;
             if (child && child->type == NODE_ID && !child->nextSibling) {
-                // It's a single ID - let's check if we should pass it as an address (array)
-                // Since we don't have symbol table, we need another way. Wait—wait a second!
-                // In our problem statement, we're only dealing with int arrays, and when you pass an array to a function,
-                // you pass its address. But how do we know here?
-                // Wait—maybe we don't need to know! Because in translateExp, when we translate a plain ID, it just does a simple assignment.
-                // But for arrays, we need to get &id. So let's handle that case here!
-                // But wait, how do we know if it's an array? Oh—we don't, in translate.c, because we don't have the symbol table from semantics.c!
-                // Hmm, but wait—maybe the test cases don't require us to handle array arguments yet, or maybe they do. Let's just proceed with normal translation for now,
-                // and we can add a special case if needed. Wait, but let's think: let's look at how array parameters are handled in translateFuncDef!
-
-                // Okay, for now, let's just translate normally, and if it's an array, we'll fix it later.
-                translateExp(arg, temp);
+                if (is_array(child->name)) {
+                    if (!is_param(child->name)) {
+                        IRInstruction addrInst = createIR(IR_ADDR);
+                        strncpy(addrInst->u.addr.left, temp, 31);
+                        addrInst->u.addr.left[31] = '\0';
+                        strncpy(addrInst->u.addr.right, child->name, 31);
+                        addrInst->u.addr.right[31] = '\0';
+                        addIR(addrInst);
+                    } else {
+                        addAssignIR(temp, (char*)child->name);
+                    }
+                } else {
+                    translateExp(arg, temp);
+                }
             } else {
-                // Normal expression
                 translateExp(arg, temp);
             }
 
             arg_list[*arg_count] = temp;
             (*arg_count)++;
+        } else if (arg->type == NODE_ARGS) {
+            // Recursively process nested Args node (from COMMA-separated args)
+            doTranslateArgs(arg, arg_list, arg_count);
         } else if (arg->type != NODE_COMMA) {
-            // 如果是表达式（不是逗号）
             char* temp = new_temp();
             translateExp(arg, temp);
             arg_list[*arg_count] = temp;
@@ -1151,4 +1292,13 @@ void translateArgs(TreeNode* node, char** arg_list, int* arg_count) {
         }
         arg = arg->nextSibling;
     }
+}
+
+void translateArgs(TreeNode* node, char** arg_list, int* arg_count) {
+    if (node == NULL || arg_list == NULL || arg_count == NULL) {
+        *arg_count = 0;
+        return;
+    }
+    *arg_count = 0;
+    doTranslateArgs(node, arg_list, arg_count);
 }

@@ -883,9 +883,9 @@ static void analyzeStmt(TreeNode *node) {
   if (!node || node->type != NODE_STMT)
     return;
 
-  // Skip statements in first pass
-  if (inFirstPass)
-    return;
+  // In first pass, only traverse into nested CompSt bodies to collect local
+  // variable declarations. Expression analysis is harmless since analyzeExpr
+  // returns NULL when inFirstPass, so the full switch is safe in both passes.
 
   TreeNode *child = node->firstChild;
   if (!child)
@@ -935,6 +935,28 @@ static void analyzeStmt(TreeNode *node) {
         analyzeExpr(cond);
         // TODO: Check condition is int
       }
+      // Analyze then-body
+      TreeNode *rp = cond ? cond->nextSibling : NULL;
+      TreeNode *thenNode = rp ? rp->nextSibling : NULL;
+      if (thenNode) {
+        if (thenNode->type == NODE_STMT) {
+          analyzeStmt(thenNode);
+        } else if (thenNode->type == NODE_COMPST) {
+          analyzeCompSt(thenNode);
+        }
+      }
+      // Analyze else-body if present (skip NODE_ELSE)
+      TreeNode *elseNode = thenNode ? thenNode->nextSibling : NULL;
+      if (elseNode && elseNode->type == NODE_ELSE) {
+        elseNode = elseNode->nextSibling;
+      }
+      if (elseNode) {
+        if (elseNode->type == NODE_STMT) {
+          analyzeStmt(elseNode);
+        } else if (elseNode->type == NODE_COMPST) {
+          analyzeCompSt(elseNode);
+        }
+      }
     }
     break;
   }
@@ -946,6 +968,16 @@ static void analyzeStmt(TreeNode *node) {
       if (cond && cond->type == NODE_EXPR) {
         analyzeExpr(cond);
         // TODO: Check condition is int
+      }
+      // Analyze loop body
+      TreeNode *rp = cond ? cond->nextSibling : NULL;
+      TreeNode *bodyNode = rp ? rp->nextSibling : NULL;
+      if (bodyNode) {
+        if (bodyNode->type == NODE_STMT) {
+          analyzeStmt(bodyNode);
+        } else if (bodyNode->type == NODE_COMPST) {
+          analyzeCompSt(bodyNode);
+        }
       }
     }
     break;
@@ -1009,8 +1041,9 @@ static void analyzeCompSt(TreeNode *node) {
     child = child->nextSibling; // move to StmtList
   }
 
-  // Analyze statements (only in second pass)
-  if (!inFirstPass && child && child->type == NODE_STMTLIST) {
+  // Analyze statements (in both passes: first pass for nested declarations,
+  // second pass for type checking; analyzeExpr returns early in first pass)
+  if (child && child->type == NODE_STMTLIST) {
     traverseStmtList(child);
   }
 
@@ -1061,8 +1094,12 @@ static Type analyzeExpr(TreeNode *node) {
   if (child->type == NODE_NOT || child->type == NODE_MINUS) {
     Log(__func__, "CASE B:\n");
     TreeNode *operand = child->nextSibling;
-    if (operand)
-      analyzeExpr(operand);
+    if (operand) {
+      Type t = analyzeExpr(operand);
+      // Unary minus keeps the operand type; logical NOT result is int
+      if (child->type == NODE_MINUS) return t;
+      return createBasicType(BASIC_INT);
+    }
     return NULL;
   }
 

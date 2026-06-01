@@ -3,6 +3,7 @@
 #include "syntax.tab.h"
 #include "semantics.h"
 #include "translate.h"
+#include "codegen.h"
 
 // Declare the AST root from syntax.y
 extern TreeNode* ast_root;
@@ -31,6 +32,13 @@ int main(int argc, char**argv)
                 outputFilename = argv[2];
             }
             translateProgram(ast_root, outputFilename);
+
+            // Generate MIPS assembly from the IR
+            const char* mipsFilename = "output.s";
+            if (argc >= 4) {
+                mipsFilename = argv[3];
+            }
+            generateMIPS(outputFilename, mipsFilename);
         }
 
         // Clean up
