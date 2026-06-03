@@ -894,8 +894,8 @@ void translateExp(TreeNode* node, char* place) {
             translateArgs(args_node, arg_list, &arg_count);
         }
 
-        // 生成 ARG 指令（反向传递）
-        for (int i = arg_count - 1; i >= 0; i--) {
+        // 生成 ARG 指令（正向传递，匹配 MIPS $a0–$a3）
+        for (int i = 0; i < arg_count; i++) {
             IRInstruction arg_inst = createIR(IR_ARG);
             strncpy(arg_inst->u.arg.arg, arg_list[i], 31);
             arg_inst->u.arg.arg[31] = '\0';

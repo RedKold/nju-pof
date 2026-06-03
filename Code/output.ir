@@ -1,11 +1,68 @@
-FUNCTION main :
-DEC x 4
-t2 := #42
-x := t2
-t1 := t2
-t4 := x
+FUNCTION hanoi :
+PARAM n
+PARAM p1
+PARAM p2
+PARAM p3
+t1 := n
+t2 := #1
+IF t1 == t2 GOTO label1
+GOTO label2
+LABEL label1 :
+t7 := p1
+t8 := #1000000
+t5 := t7 * t8
+t6 := p3
+t4 := t5 + t6
 ARG t4
 WRITE t4
 t3 := t4
-t5 := #0
-RETURN t5
+GOTO label3
+LABEL label2 :
+t11 := n
+t12 := #1
+t10 := t11 - t12
+t13 := p1
+t14 := p3
+t15 := p2
+ARG t10
+ARG t13
+ARG t14
+ARG t15
+t9 := CALL hanoi
+t20 := p1
+t21 := #1000000
+t18 := t20 * t21
+t19 := p3
+t17 := t18 + t19
+ARG t17
+WRITE t17
+t16 := t17
+t24 := n
+t25 := #1
+t23 := t24 - t25
+t26 := p2
+t27 := p1
+t28 := p3
+ARG t23
+ARG t26
+ARG t27
+ARG t28
+t22 := CALL hanoi
+LABEL label3 :
+t29 := #0
+RETURN t29
+FUNCTION main :
+DEC sum 4
+t30 := #3
+sum := t30
+t32 := sum
+t33 := #1
+t34 := #2
+t35 := #3
+ARG t32
+ARG t33
+ARG t34
+ARG t35
+t31 := CALL hanoi
+t36 := #0
+RETURN t36
